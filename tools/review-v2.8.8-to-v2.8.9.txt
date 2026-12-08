@@ -1,0 +1,3 @@
+game/version.json
+patches/ui/classic_finish_loot.py
+說明.txt
