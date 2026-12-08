@@ -1,0 +1,3 @@
+game/version.json
+rs_offline.py
+說明.txt
