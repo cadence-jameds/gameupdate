@@ -1,0 +1,3 @@
+game/version.json
+patches/legacy/classic_violet_ore.py
+說明.txt
