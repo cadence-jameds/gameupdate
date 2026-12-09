@@ -10,6 +10,11 @@ import re
 import shutil
 import stat
 import sys
+import threading
+from contextlib import contextmanager
+from queue import Queue, Empty
+from time import monotonic
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -17,6 +22,12 @@ BASE = "https://raw.githubusercontent.com/cadence-jameds/gameupdate/main/"
 VERSION = "game/version.json"
 RECEIPT = ".classic-update"
 MAX_BYTES = 50 * 1024 * 1024
+LAUNCH_LOCK = ".classic-launch.lock"
+NETWORK_BUDGET = 10
+LEGACY_FILES = {
+    'tools/classic-update/updater.py': 'f2f9a1ae0d3685908d5177d3522ef8f60e83d26a0fbcfa173ab94cbf37439289',
+    'tools/classic-update/打開小檔更新.bat': '6639690bcf8a8e5ba61a77042869e330cf0d5ab063fc053bade3a88b9b4a7137'
+}
 PROTECT = re.compile(r"(^|/)(save[^/]*|backup[^/]*|credentials?|profiles?|cookies|logs?)(/|$)", re.I)
 
 def version(value):
@@ -49,10 +60,16 @@ def target(root, name):
             raise ValueError(f"Linked path refused: {p}")
     return p
 
+def durable_write(path, data):
+    with path.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
 def put(path, data, scratch):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = scratch / "replace.tmp"
-    temp.write_bytes(data)
+    durable_write(temp, data)
     os.replace(temp, path)
 
 def read_version(root):
@@ -125,6 +142,8 @@ def recover(root):
     if not work.is_dir() or work.is_symlink() or getattr(work.lstat(), "st_file_attributes", 0) & 1024:
         raise ValueError("Invalid recovery folder")
     log = work / "pending.json"
+    if log.is_symlink() or getattr(log.lstat(), "st_file_attributes", 0) & 1024:
+        raise ValueError("Linked recovery journal refused")
     journal = json.loads(log.read_text(encoding="utf-8"))
     for n, backup in journal.items():
         p = target(root, n)
@@ -136,7 +155,10 @@ def recover(root):
         else:
             if not re.fullmatch(r"[0-9]+", backup):
                 raise ValueError("Invalid recovery entry")
-            put(p, (work / backup).read_bytes(), work)
+            source = work / backup
+            if source.is_symlink() or getattr(source.lstat(), "st_file_attributes", 0) & 1024:
+                raise ValueError("Linked rollback copy refused")
+            put(p, source.read_bytes(), work)
     log.unlink()
     shutil.rmtree(work)
 
@@ -160,7 +182,7 @@ def apply(root, changes, destination):
             staged[n] = data
             idx = None if current is None else str(len(journal))
             if idx is not None:
-                (work / idx).write_bytes(current)
+                durable_write(work / idx, current)
             journal[n] = idx
         if json.loads(staged[VERSION].decode("utf-8-sig"))["offlineVersion"] != destination:
             raise ValueError("Wrong destination version")
@@ -187,12 +209,37 @@ def apply(root, changes, destination):
         raise
     shutil.rmtree(work)
 
-def fetch(path, limit):
-    with urlopen(BASE + path, timeout=30) as response:
-        data = response.read(limit+1)
+def fetch(path, limit, timeout=4):
+    with urlopen(BASE + path, timeout=timeout) as response:
+        url = urlsplit(response.geturl())
+        if url.scheme != "https" or url.hostname != "raw.githubusercontent.com" or not url.path.startswith("/cadence-jameds/gameupdate/main/"):
+            raise ValueError("Unexpected update download source")
+        data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("Download exceeds limit")
     return data
+
+def network_reader():
+    deadline = monotonic() + NETWORK_BUDGET
+    def read(path, limit):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("GitHub update time limit")
+        result = Queue(maxsize=1)
+        def download():
+            try:
+                result.put((fetch(path, limit, min(remaining, 4)), None))
+            except Exception as exc:
+                result.put((None, exc))
+        threading.Thread(target=download, daemon=True).start()
+        try:
+            data, exc = result.get(timeout=remaining)
+        except Empty:
+            raise TimeoutError("GitHub update time limit")
+        if exc is not None:
+            raise exc
+        return data
+    return read
 
 def plan(index, current):
     if index["format"] != 1 or index["edition"] != "classic":
@@ -214,6 +261,106 @@ def plan(index, current):
         yield row
         current = dest
 
+def clean_interrupted(root):
+    work = root / RECEIPT
+    if not (work.exists() or work.is_symlink()):
+        return
+    if work.is_symlink() or not work.is_dir() or getattr(work.lstat(), "st_file_attributes", 0) & 1024:
+        raise ValueError("Invalid update recovery directory")
+    journal = work / "pending.json"
+    if journal.exists() or journal.is_symlink():
+        recover(root)
+        print("已還原上次中斷的小檔更新。", flush=True)
+    else:
+        entries = list(work.iterdir())
+        if any(not re.fullmatch(r"[0-9]+|replace\.tmp", p.name) or not p.is_file() or p.is_symlink() for p in entries):
+            raise ValueError("Unrecognized update recovery files")
+        # Without the journal there are either only staged backups, or a completed commit.
+        shutil.rmtree(work)
+
+@contextmanager
+def launch_lock(root):
+    # One lock for installation + server startup across both modes and bootstrap.
+    p = root / LAUNCH_LOCK
+    if p.is_symlink() or (p.exists() and getattr(p.lstat(), "st_file_attributes", 0) & 1024):
+        raise ValueError("Invalid launcher lock")
+    with p.open("a+b") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() == 0:
+            f.write(b"\0")
+            f.flush()
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+def update(root, read):
+    current = read_version(root)
+    index = json.loads(read("updates.json", 1024**2))
+    if index.get("format") == 1 and index.get("edition") == "classic" and version(current) > version(index["latest"]):
+        return current, 0
+    rows = list(plan(index, current))
+    if not rows:
+        return current, 0
+    original = {}
+    staged = {}
+    size = 0
+    # Validate the entire version chain before the first game write.
+    for row in rows:
+        if type(row["bytes"]) is not int or not 0 < row["bytes"] <= MAX_BYTES or size + row["bytes"] > MAX_BYTES:
+            raise ValueError("Update chain exceeds size limit")
+        blob = read("patches/" + row["file"], row["bytes"])
+        if len(blob) != row["bytes"] or sha(blob) != row["sha256"]:
+            raise ValueError("Download hash/size mismatch")
+        size += len(blob)
+        for n, (old, new, payload) in load_patch(blob, row["from"], row["to"]).items():
+            if n not in staged:
+                path = target(root, n)
+                original[n] = staged[n] = path.read_bytes() if path.exists() else None
+            present = staged[n]
+            if (None if present is None else sha(present)) != old:
+                raise ValueError(f"Local file differs; no files updated: {n}")
+            data = patched(present, payload)
+            if (None if data is None else sha(data)) != new:
+                raise ValueError(f"Output hash mismatch: {n}")
+            staged[n] = data
+        meta = json.loads(staged[VERSION].decode("utf-8-sig"))
+        if meta["offlineVersion"] != row["to"] or meta["name"] != "經典版 v" + row["to"]:
+            raise ValueError("Wrong destination version/edition")
+    changes = {
+        n: (None if original[n] is None else sha(original[n]), None if data is None else sha(data), data)
+        for n, data in staged.items() if original[n] != data
+    }
+    if len(changes) != len({n.casefold() for n in changes}):
+        raise ValueError("Case-colliding update chain")
+    apply(root, changes, rows[-1]["to"])
+    return rows[-1]["to"], size
+
+def clean_legacy(root):
+    for name, expected in LEGACY_FILES.items():
+        try:
+            p = target(root, name)
+            if p.is_file() and sha(p.read_bytes()) == expected:
+                p.unlink()
+        except (OSError, ValueError):
+            # The obsolete tool is optional and not part of the game transaction.
+            continue
+    try:
+        target(root, "tools/classic-update").rmdir()
+    except (OSError, ValueError):
+        pass
+
 def cli():
     p = argparse.ArgumentParser()
     p.add_argument("--game", type=Path, default=Path(__file__).resolve().parents[2])
@@ -221,31 +368,30 @@ def cli():
     p.add_argument("--recover", action="store_true")
     args = p.parse_args()
     root = args.game.resolve()
-    if args.recover:
-        recover(root)
-        print("Restored the pre-update files.")
-        return
-    if (root / RECEIPT / "pending.json").is_file():
-        raise ValueError("Interrupted update. Close the game and run updater.py --recover.")
-    current = read_version(root)
-    read = fetch if args.local is None else (lambda path, limit: (args.local / path).read_bytes())
-    index = json.loads(read("updates.json", 1024**2))
-    rows = list(plan(index, current))
-    if not rows:
-        print(f"Classic v{current} is up to date.")
-        return
-    for row in rows:
-        b = read("patches/" + row["file"], MAX_BYTES)
-        if len(b) != row["bytes"] or sha(b) != row["sha256"]:
-            raise ValueError("Download hash/size mismatch")
-        if read_version(root) != row["from"]:
-            raise ValueError("Installed version changed")
-        apply(root, load_patch(b, row["from"], row["to"]), row["to"])
-        print(f"Classic v{row['from']} -> v{row['to']} ({len(b):,} bytes)")
+    with launch_lock(root):
+        if any(local_server_running(port) for port in (8381, 8382, 8396)):
+            raise ValueError("請關閉所有遊戲啟動視窗後重試。")
+        if args.recover:
+            clean_interrupted(root)
+            return
+        clean_interrupted(root)
+        read = network_reader() if args.local is None else (lambda path, limit: (args.local / path).read_bytes())
+        latest, size = update(root, read)
+        if version(latest) >= (2, 9, 1):
+            clean_legacy(root)
+        print(f"經典版 v{latest}" + (f"：已更新（{size:,} bytes）" if size else "：無須更新。"))
+
+def local_server_running(port):
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.12):
+            return True
+    except OSError:
+        return False
 
 if __name__ == "__main__":
     try:
         cli()
     except Exception as e:
-        print(f"Update stopped: {e}", file=sys.stderr)
+        print(f"更新未完成：{e}", file=sys.stderr)
         sys.exit(1)

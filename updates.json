@@ -1,7 +1,7 @@
 {
   "format": 1,
   "edition": "classic",
-  "latest": "2.9.0",
+  "latest": "2.9.1",
   "patches": [
     {
       "from": "2.8.5",
@@ -40,6 +40,14 @@
       "bytes": 3887,
       "sha256": "2c120bc7de7d5c844af257f95a93e874402595b19d2cc194cfe3605da494a11b",
       "changed": 4
+    },
+    {
+      "from": "2.9.0",
+      "to": "2.9.1",
+      "file": "classic-v2.9.0-to-v2.9.1.zip",
+      "bytes": 9284,
+      "sha256": "f8ca915e598a1e00e9f32f86900f8cac016440d95fe4849311a4e2085ded522d",
+      "changed": 8
     }
   ]
 }
