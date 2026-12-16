@@ -305,47 +305,149 @@ def launch_lock(root):
             else:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
+REVISION_STATE = "game/classic-patch-revision.json"
+
+def revision_file(name):
+    safe(name)
+    # Same-version fixes target gameplay/text, not the update mechanism,
+    # origins, version metadata, or immutable asset-cache keys.
+    if name not in {"說明.txt", "game/index.html"} and not (
+        name.startswith(("game/build/", "patches/")) and
+        name.endswith((".js", ".mjs", ".json", ".css", ".py"))
+    ):
+        raise ValueError("This file requires a numbered Classic release: " + name)
+
+def installed_revision(root, current):
+    marker = target(root, REVISION_STATE)
+    if not marker.exists():
+        return 0
+    if marker.stat().st_size > 256:
+        raise ValueError("Invalid local revision state")
+    m = json.loads(marker.read_bytes())
+    if (m.get("version") != current or type(m.get("revision")) is not int
+            or not 1 <= m["revision"] <= 9999
+            or set(m) != {"version", "revision"}):
+        raise ValueError("Invalid local revision state")
+    return m["revision"]
+
+def revision_rows(index, numeric):
+    rows = index.get("revisions", {}).get(numeric, [])
+    if not isinstance(rows, list) or len(rows) > 9999:
+        raise ValueError("Invalid Classic revisions list")
+    for i, row in enumerate(rows, 1):
+        expected = f"classic-v{numeric}-r{i-1}-to-r{i}.zip"
+        if (type(row["from"]) is not int or type(row["to"]) is not int
+                or row["from"] != i-1 or row["to"] != i or row["file"] != expected):
+            raise ValueError("Non-contiguous Classic revision chain")
+    return rows
+
+def load_revision(blob, version_name, row, reverse=False):
+    with ZipFile(io.BytesIO(blob)) as z:
+        members = z.infolist()
+        names = [i.filename for i in members]
+        if (len(names) > 4000 or len(names) != len({n.casefold() for n in names})
+                or sum(i.file_size for i in members) > MAX_BYTES):
+            raise ValueError("Invalid revision ZIP")
+        m = json.loads(z.read("revision.json"))
+        if (m["format"], m["edition"], m["version"], m["from"], m["to"]) != (
+            1, "classic", version_name, row["from"], row["to"]
+        ) or not isinstance(m["files"], dict) or not m["files"]:
+            raise ValueError("Wrong revision edition or route")
+        expected = {"revision.json"}
+        result = {}
+        for name, hashes in m["files"].items():
+            revision_file(name)
+            old, new = hashes["old"], hashes["new"]
+            if old == new or any(h is not None and not (
+                       isinstance(h, str) and re.fullmatch(r"[a-f0-9]{64}", h)) for h in (old, new)):
+                raise ValueError("Invalid same-version file hashes")
+            blobs = {}
+            for side, wanted in (("old", old), ("new", new)):
+                if wanted is None:
+                    blobs[side] = None
+                else:
+                    member = side + "/" + name
+                    expected.add(member)
+                    blobs[side] = z.read(member)
+                    if sha(blobs[side]) != wanted:
+                        raise ValueError("Same-version file hash mismatch")
+            result[name] = (new, old, blobs["old"]) if reverse else (old, new, blobs["new"])
+        if set(names) != expected:
+            raise ValueError("Unexpected revision ZIP paths")
+        return result
+
 def update(root, read):
     current = read_version(root)
     index = json.loads(read("updates.json", 1024**2))
-    if index.get("format") == 1 and index.get("edition") == "classic" and version(current) > version(index["latest"]):
+    if index.get("format") != 1 or index.get("edition") != "classic":
+        raise ValueError("Not the Classic update index")
+    latest = index["latest"]
+    if version(current) > version(latest):
         return current, 0
     rows = list(plan(index, current))
-    if not rows:
+    current_revision = installed_revision(root, current)
+    current_steps = revision_rows(index, current)
+    latest_steps = revision_rows(index, latest) if current != latest else current_steps
+    if len(current_steps) < current_revision:
+        raise ValueError("Channel is missing this installed revision; no files changed")
+    if not rows and len(latest_steps) == current_revision:
         return current, 0
+
     original = {}
     staged = {}
     size = 0
-    # Validate the entire version chain before the first game write.
-    for row in rows:
+    def download(row):
+        nonlocal size
         if type(row["bytes"]) is not int or not 0 < row["bytes"] <= MAX_BYTES or size + row["bytes"] > MAX_BYTES:
             raise ValueError("Update chain exceeds size limit")
         blob = read("patches/" + row["file"], row["bytes"])
         if len(blob) != row["bytes"] or sha(blob) != row["sha256"]:
             raise ValueError("Download hash/size mismatch")
         size += len(blob)
-        for n, (old, new, payload) in load_patch(blob, row["from"], row["to"]).items():
-            if n not in staged:
-                path = target(root, n)
-                original[n] = staged[n] = path.read_bytes() if path.exists() else None
-            present = staged[n]
+        return blob
+    def load_local(name):
+        if name not in staged:
+            path = target(root, name)
+            original[name] = staged[name] = path.read_bytes() if path.exists() else None
+        return staged[name]
+    def stage(changes):
+        for name, (old, new, payload) in changes.items():
+            present = load_local(name)
             if (None if present is None else sha(present)) != old:
-                raise ValueError(f"Local file differs; no files updated: {n}")
+                raise ValueError(f"Local file differs; no files updated: {name}")
             data = patched(present, payload)
             if (None if data is None else sha(data)) != new:
-                raise ValueError(f"Output hash mismatch: {n}")
-            staged[n] = data
-        meta = json.loads(staged[VERSION].decode("utf-8-sig"))
-        if meta["offlineVersion"] != row["to"] or meta["name"] != "經典版 v" + row["to"]:
-            raise ValueError("Wrong destination version/edition")
+                raise ValueError(f"Output hash mismatch: {name}")
+            staged[name] = data
+    if rows:
+        # Return to the canonical base entirely in memory; a version delta can
+        # therefore serve everyone, no matter which revision they last installed.
+        for row in reversed(current_steps[:current_revision]):
+            stage(load_revision(download(row), current, row, reverse=True))
+        for row in rows:
+            changes = load_patch(download(row), row["from"], row["to"])
+            if REVISION_STATE.casefold() in {n.casefold() for n in changes}:
+                raise ValueError("Numeric release cannot ship a local revision marker")
+            stage(changes)
+            meta = json.loads(staged[VERSION].decode("utf-8-sig"))
+            if meta["offlineVersion"] != row["to"] or meta["name"] != "經典版 v" + row["to"]:
+                raise ValueError("Wrong destination version/edition")
+    for row in latest_steps[(0 if rows else current_revision):]:
+        stage(load_revision(download(row), latest, row))
+    load_local(REVISION_STATE)
+    staged[REVISION_STATE] = (
+        json.dumps({"version": latest, "revision": len(latest_steps)}, separators=(",", ":")).encode()
+        if latest_steps else None
+    )
+    load_local(VERSION)
     changes = {
         n: (None if original[n] is None else sha(original[n]), None if data is None else sha(data), data)
-        for n, data in staged.items() if original[n] != data
+        for n, data in staged.items() if original[n] != data or n == VERSION
     }
     if len(changes) != len({n.casefold() for n in changes}):
         raise ValueError("Case-colliding update chain")
-    apply(root, changes, rows[-1]["to"])
-    return rows[-1]["to"], size
+    apply(root, changes, latest)
+    return latest, size
 
 def clean_legacy(root):
     for name, expected in LEGACY_FILES.items():
