@@ -173,8 +173,8 @@
       "from": "3.6.7",
       "to": "3.6.8",
       "file": "classic-v3.6.7-to-v3.6.8.zip",
-      "bytes": 146461,
-      "sha256": "78fcf0abe385f3c05f7ec88e02d5f3a898ccada9a09f6efb059474d01206df24",
+      "bytes": 149860,
+      "sha256": "45b5ade572ad29156551ccc35e18200296a74464ed44e9f86762c858a04bc385",
       "changed": 13
     }
   ],
