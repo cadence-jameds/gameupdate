@@ -23,7 +23,9 @@ VERSION = "game/version.json"
 RECEIPT = ".classic-update"
 MAX_BYTES = 50 * 1024 * 1024
 LAUNCH_LOCK = ".classic-launch.lock"
-NETWORK_BUDGET = 10
+NETWORK_BUDGET = 180
+NETWORK_ATTEMPT_TIMEOUT = 20
+NETWORK_ATTEMPTS = 3
 LEGACY_FILES = {
     'tools/classic-update/updater.py': 'f2f9a1ae0d3685908d5177d3522ef8f60e83d26a0fbcfa173ab94cbf37439289',
     'tools/classic-update/打開小檔更新.bat': '6639690bcf8a8e5ba61a77042869e330cf0d5ab063fc053bade3a88b9b4a7137'
@@ -116,6 +118,26 @@ def load_patch(blob, source, dest):
         if set(names) != expected or VERSION not in result:
             raise ValueError("Unexpected archive entries or missing version")
         return result
+
+def verified_text_baseline(name, data, expected):
+    """Accept only encoding/newline differences proven identical by SHA-256."""
+    if data is None or expected is None or not name.lower().endswith(
+        (".py", ".js", ".mjs", ".json", ".css", ".html", ".md", ".txt", ".bat")
+    ):
+        return data
+    if b"\x00" in data:
+        return data
+    try:
+        body = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data
+    normal = body.replace("\r\n", "\n")
+    for text in (body, normal, normal.replace("\n", "\r\n")):
+        for encoding in ("utf-8", "utf-8-sig"):
+            trial = text.encode(encoding)
+            if sha(trial) == expected:
+                return trial
+    return data
 
 def patched(current, payload):
     if not isinstance(payload, list):
@@ -227,10 +249,20 @@ def network_reader():
             raise TimeoutError("GitHub update time limit")
         result = Queue(maxsize=1)
         def download():
-            try:
-                result.put((fetch(path, limit, min(remaining, 4)), None))
-            except Exception as exc:
-                result.put((None, exc))
+            for attempt in range(NETWORK_ATTEMPTS):
+                try:
+                    left = deadline - monotonic()
+                    if left <= 0:
+                        raise TimeoutError("GitHub update time limit")
+                    result.put((fetch(path, limit, min(left, NETWORK_ATTEMPT_TIMEOUT)), None))
+                    return
+                except OSError as exc:
+                    if attempt + 1 == NETWORK_ATTEMPTS or monotonic() >= deadline:
+                        result.put((None, exc))
+                        return
+                except Exception as exc:
+                    result.put((None, exc))
+                    return
         threading.Thread(target=download, daemon=True).start()
         try:
             data, exc = result.get(timeout=remaining)
@@ -400,6 +432,7 @@ def update(root, read):
         nonlocal size
         if type(row["bytes"]) is not int or not 0 < row["bytes"] <= MAX_BYTES or size + row["bytes"] > MAX_BYTES:
             raise ValueError("Update chain exceeds size limit")
+        print(f"正在驗證 {row['file']}…", flush=True)
         blob = read("patches/" + row["file"], row["bytes"])
         if len(blob) != row["bytes"] or sha(blob) != row["sha256"]:
             raise ValueError("Download hash/size mismatch")
@@ -414,7 +447,10 @@ def update(root, read):
         for name, (old, new, payload) in changes.items():
             present = load_local(name)
             if (None if present is None else sha(present)) != old:
-                raise ValueError(f"Local file differs; no files updated: {name}")
+                present = verified_text_baseline(name, present, old)
+            if (None if present is None else sha(present)) != old:
+                actual = "missing" if present is None else sha(present)
+                raise ValueError(f"Local file differs; no files updated: {name} | expected SHA256={old}, actual={actual}")
             data = patched(present, payload)
             if (None if data is None else sha(data)) != new:
                 raise ValueError(f"Output hash mismatch: {name}")
@@ -428,6 +464,13 @@ def update(root, read):
             changes = load_patch(download(row), row["from"], row["to"])
             if REVISION_STATE.casefold() in {n.casefold() for n in changes}:
                 raise ValueError("Numeric release cannot ship a local revision marker")
+            if "原有測試模式.bat" in changes:
+                # Original published historical compatibility exception only.
+                if (row["from"], row["to"], row["sha256"]) != (
+                    "2.9.0", "2.9.1", "f8ca915e598a1e00e9f32f86900f8cac016440d95fe4849311a4e2085ded522d"
+                ):
+                    raise ValueError("Unexpected test launcher change")
+                changes.pop("原有測試模式.bat")
             stage(changes)
             meta = json.loads(staged[VERSION].decode("utf-8-sig"))
             if meta["offlineVersion"] != row["to"] or meta["name"] != "經典版 v" + row["to"]:
