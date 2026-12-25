@@ -1,7 +1,7 @@
 {
   "format": 1,
   "edition": "classic",
-  "latest": "3.7.0",
+  "latest": "3.7.1",
   "patches": [
     {
       "from": "2.8.5",
@@ -184,6 +184,14 @@
       "bytes": 1495236,
       "sha256": "97c47bdf24e426ae0d5160be0140bd84d36b7bdbef111423c385a649b0ec3861",
       "changed": 7
+    },
+    {
+      "from": "3.7.0",
+      "to": "3.7.1",
+      "file": "classic-v3.7.0-to-v3.7.1.zip",
+      "bytes": 1453434,
+      "sha256": "80a0059d1fd452abe869afd2240a0db653e0d86d08c0daeb926e7fba753cfb53",
+      "changed": 8
     }
   ],
   "revisions": {
