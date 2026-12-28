@@ -1,0 +1,219 @@
+{
+  "format": 1,
+  "edition": "classic",
+  "latest": "3.7.6",
+  "patches": [
+    {
+      "from": "2.8.5",
+      "to": "2.8.7",
+      "file": "classic-v2.8.5-to-v2.8.7.zip",
+      "bytes": 13369,
+      "sha256": "42c591bb45d591b2c98dc07ea2286cff1f2940ab8064e8ce3c04415021892e50"
+    },
+    {
+      "from": "2.8.6",
+      "to": "2.8.7",
+      "file": "classic-v2.8.6-to-v2.8.7.zip",
+      "bytes": 931,
+      "sha256": "336b2785a21a4acfcc81eb394c7cae87e95ae92134a685002c906abbdaa5c796"
+    },
+    {
+      "from": "2.8.7",
+      "to": "2.8.8",
+      "file": "classic-v2.8.7-to-v2.8.8.zip",
+      "bytes": 935,
+      "sha256": "6d51caf483ca5ce4bc70aa933fed72148fd0176ba2273658a153a1f086fa00ce",
+      "changed": 3
+    },
+    {
+      "from": "2.8.8",
+      "to": "2.8.9",
+      "file": "classic-v2.8.8-to-v2.8.9.zip",
+      "bytes": 1148,
+      "sha256": "19a32ba4b8fab8d42030f6a5dc0ece81b9773761ca996aa32c207d0daebd3583",
+      "changed": 3
+    },
+    {
+      "from": "2.8.9",
+      "to": "2.9.0",
+      "file": "classic-v2.8.9-to-v2.9.0.zip",
+      "bytes": 3887,
+      "sha256": "2c120bc7de7d5c844af257f95a93e874402595b19d2cc194cfe3605da494a11b",
+      "changed": 4
+    },
+    {
+      "from": "2.9.0",
+      "to": "2.9.1",
+      "file": "classic-v2.9.0-to-v2.9.1.zip",
+      "bytes": 9284,
+      "sha256": "f8ca915e598a1e00e9f32f86900f8cac016440d95fe4849311a4e2085ded522d",
+      "changed": 8
+    },
+    {
+      "from": "2.9.1",
+      "to": "2.9.2",
+      "file": "classic-v2.9.1-to-v2.9.2.zip",
+      "bytes": 1051,
+      "sha256": "7f5feb5b004fd0a624ce22c3107a26df8937892f2dde5a00d18c1c27eb1a61ab",
+      "changed": 3
+    },
+    {
+      "from": "2.9.2",
+      "to": "2.9.5",
+      "file": "classic-v2.9.2-to-v2.9.5.zip",
+      "bytes": 652296,
+      "sha256": "434276562f9e8a740fce18bf4065915653afc4f6c029897f39384c32a0d0014b",
+      "changed": 6
+    },
+    {
+      "from": "2.9.5",
+      "to": "2.9.6",
+      "file": "classic-v2.9.5-to-v2.9.6.zip",
+      "bytes": 3115,
+      "sha256": "947d6333bb06456885dcc22fcdcd3d8b03c6d9d83185f54084da251d7f190b3e",
+      "changed": 4
+    },
+    {
+      "from": "2.9.6",
+      "to": "2.9.7",
+      "file": "classic-v2.9.6-to-v2.9.7.zip",
+      "bytes": 4683,
+      "sha256": "a70e4e4788a61f0c6a0b3728c05eb7c3d581394401081c4297c998157db7a26a",
+      "changed": 3
+    },
+    {
+      "from": "2.9.7",
+      "to": "2.9.8",
+      "file": "classic-v2.9.7-to-v2.9.8.zip",
+      "bytes": 2071,
+      "sha256": "ef0b8ab4b91f011a99404f9f06b085055e0d7090c57c054eb3b4b0652838ec3a",
+      "changed": 4
+    },
+    {
+      "from": "2.9.8",
+      "to": "2.9.9",
+      "file": "classic-v2.9.8-to-v2.9.9.zip",
+      "bytes": 1038,
+      "sha256": "652efda2cb56efa0159e5fb846de9832506b0c4dffe9d2f9e0d2f995f155379a",
+      "changed": 3
+    },
+    {
+      "from": "2.9.9",
+      "to": "3.5.0",
+      "file": "classic-v2.9.9-to-v3.5.0.zip",
+      "bytes": 322689,
+      "sha256": "44ad0294c412cd808d7d6ea79f1d27c0784db091b262e8c4d9a770bcfa71584c",
+      "changed": 116
+    },
+    {
+      "from": "3.5.0",
+      "to": "3.5.1",
+      "file": "classic-v3.5.0-to-v3.5.1.zip",
+      "bytes": 3086,
+      "sha256": "9a8e5a16bbb1609db8a808fe0c74a53915b6a430d05b0839edf7675a8491c919",
+      "changed": 4
+    },
+    {
+      "from": "3.5.1",
+      "to": "3.5.2",
+      "file": "classic-v3.5.1-to-v3.5.2.zip",
+      "bytes": 1611,
+      "sha256": "98d255a06a05518a30832ad0115ab58da874d48861aade46de0479b527542156",
+      "changed": 3
+    },
+    {
+      "from": "3.5.2",
+      "to": "3.6.0",
+      "file": "classic-v3.5.2-to-v3.6.0.zip",
+      "bytes": 20064,
+      "sha256": "2a2da9af447ca187c9b8589229515ec77fa9e1db3a4945cb2be7b1f71143f475",
+      "changed": 2
+    },
+    {
+      "from": "3.6.0",
+      "to": "3.6.1",
+      "file": "classic-v3.6.0-to-v3.6.1.zip",
+      "bytes": 15338,
+      "sha256": "cd52d90c62ae907a322d58287568c5a0341320a6826f7970ddf73c8572af12b5",
+      "changed": 6
+    },
+    {
+      "from": "3.6.1",
+      "to": "3.6.2",
+      "file": "classic-v3.6.1-to-v3.6.2.zip",
+      "bytes": 25413,
+      "sha256": "97a75d0984e6541f00b9e417152f5b27482c075f410dc0f06a56f0c81f950479",
+      "changed": 20
+    },
+    {
+      "from": "3.6.2",
+      "to": "3.6.3",
+      "file": "classic-v3.6.2-to-v3.6.3.zip",
+      "bytes": 34115,
+      "sha256": "ca14a33ff1696a3e14f7abd21ea6d6c4ea48da17ee093da1b037e2c0b0336d29",
+      "changed": 19
+    },
+    {
+      "from": "3.6.3",
+      "to": "3.6.5",
+      "file": "classic-v3.6.3-to-v3.6.5.zip",
+      "bytes": 4014939,
+      "sha256": "012c7cf5a881ec38e489d912349411a24cb146683db7a121109af280060f0422",
+      "changed": 102
+    },
+    {
+      "from": "3.6.5",
+      "to": "3.6.7",
+      "file": "classic-v3.6.5-to-v3.6.7.zip",
+      "bytes": 6731276,
+      "sha256": "6db8bc36efc34fc478a7bce493339ae9e7df6be4469390fe79d40aacb7bb85b6",
+      "changed": 141
+    },
+    {
+      "from": "3.6.7",
+      "to": "3.6.8",
+      "file": "classic-v3.6.7-to-v3.6.8.zip",
+      "bytes": 149860,
+      "sha256": "45b5ade572ad29156551ccc35e18200296a74464ed44e9f86762c858a04bc385",
+      "changed": 13
+    },
+    {
+      "from": "3.6.8",
+      "to": "3.7.0",
+      "file": "classic-v3.6.8-to-v3.7.0.zip",
+      "bytes": 1495236,
+      "sha256": "97c47bdf24e426ae0d5160be0140bd84d36b7bdbef111423c385a649b0ec3861",
+      "changed": 7
+    },
+    {
+      "from": "3.7.0",
+      "to": "3.7.1",
+      "file": "classic-v3.7.0-to-v3.7.1.zip",
+      "bytes": 1453434,
+      "sha256": "80a0059d1fd452abe869afd2240a0db653e0d86d08c0daeb926e7fba753cfb53",
+      "changed": 8
+    },
+    {
+      "from": "3.7.1",
+      "to": "3.7.6",
+      "file": "classic-v3.7.1-to-v3.7.6.zip",
+      "bytes": 36856784,
+      "sha256": "da6d5990f3d18bb1504ddd897e9656f4a4ce629aeba8982f2e0f3dc9934d0ad3",
+      "changed": 89
+    }
+  ],
+  "revisions": {
+    "3.6.2": [],
+    "3.6.3": [],
+    "3.6.5": [
+      {
+        "from": 0,
+        "to": 1,
+        "file": "classic-v3.6.5-r0-to-r1.zip",
+        "bytes": 161763,
+        "sha256": "61933306ad8f35a08e09edb5317623d6d7726f8d0055ff285b5205fb443b3e4f",
+        "changed": 7
+      }
+    ]
+  }
+}
