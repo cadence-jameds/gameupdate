@@ -214,6 +214,16 @@
         "sha256": "61933306ad8f35a08e09edb5317623d6d7726f8d0055ff285b5205fb443b3e4f",
         "changed": 7
       }
+    ],
+    "3.7.6": [
+      {
+        "from": 0,
+        "to": 1,
+        "file": "classic-v3.7.6-r0-to-r1.zip",
+        "bytes": 135924,
+        "sha256": "d4e6751083251613d0afdbbc1db785e274ac7c59315dd52353e2257b5fd8648a",
+        "changed": 2
+      }
     ]
   }
 }
