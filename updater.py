@@ -16,6 +16,7 @@ from queue import Queue, Empty
 from time import monotonic
 from urllib.parse import urlsplit
 from urllib.request import urlopen
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 BASE = "https://raw.githubusercontent.com/cadence-jameds/gameupdate/main/"
@@ -23,7 +24,7 @@ VERSION = "game/version.json"
 RECEIPT = ".classic-update"
 MAX_BYTES = 50 * 1024 * 1024
 LAUNCH_LOCK = ".classic-launch.lock"
-NETWORK_BUDGET = 180
+NETWORK_BUDGET = 300  # seconds per batch, not per entire update
 NETWORK_ATTEMPT_TIMEOUT = 20
 NETWORK_ATTEMPTS = 3
 LEGACY_FILES = {
@@ -243,6 +244,9 @@ def fetch(path, limit, timeout=4):
 
 def network_reader():
     deadline = monotonic() + NETWORK_BUDGET
+    def begin_batch():
+        nonlocal deadline
+        deadline = monotonic() + NETWORK_BUDGET
     def read(path, limit):
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -257,6 +261,9 @@ def network_reader():
                     result.put((fetch(path, limit, min(left, NETWORK_ATTEMPT_TIMEOUT)), None))
                     return
                 except OSError as exc:
+                    if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code not in (408, 429):
+                        result.put((None, exc))
+                        return
                     if attempt + 1 == NETWORK_ATTEMPTS or monotonic() >= deadline:
                         result.put((None, exc))
                         return
@@ -271,6 +278,7 @@ def network_reader():
         if exc is not None:
             raise exc
         return data
+    read.begin_batch = begin_batch
     return read
 
 def plan(index, current):
@@ -408,36 +416,131 @@ def load_revision(blob, version_name, row, reverse=False):
             raise ValueError("Unexpected revision ZIP paths")
         return result
 
-def update(root, read):
-    current = read_version(root)
-    index = json.loads(read("updates.json", 1024**2))
+UPDATE_INDEX = "updates-v2.json"
+LEGACY_INDEX = "updates.json"
+# Historical 3.7.6 asset transport. The old asset_pack.py installer used a
+# 40 MiB archive cap and 64 MiB expansion cap. Preserve the exact digest,
+# per-file and entry limits. Expand into the current transaction instead of
+# leaving the next numeric patch to see unmaterialized assets.
+ASSET_TRANSPORT = "cache/classic-v3.7.6-assets.zip"
+ASSET_TRANSPORT_SHA = "7e58bd8018d3881e036c417ebc1295a9820c9bf275eb24b625c0a3a2e9e72d57"
+ASSET_MAX_PACK = 40 * 1024 * 1024
+ASSET_MAX_OUTPUT = 64 * 1024 * 1024
+ASSET_MAX_FILES = 1000
+ASSET_MAX_FILE = 8 * 1024 * 1024
+
+def read_index(read):
+    # Old mirrors are still valid. Fall back only when the new index is
+    # genuinely absent, never on corrupted data, timeout or access errors.
+    try:
+        data = read(UPDATE_INDEX, 1024**2)
+    except (FileNotFoundError, HTTPError) as exc:
+        if isinstance(exc, HTTPError) and exc.code != 404:
+            raise
+        data = read(LEGACY_INDEX, 1024**2)
+    if len(data) > 1024**2:
+        raise ValueError("Update index exceeds size limit")
+    index = json.loads(data)
     if index.get("format") != 1 or index.get("edition") != "classic":
         raise ValueError("Not the Classic update index")
-    latest = index["latest"]
-    if version(current) > version(latest):
-        return current, 0
+    version(index["latest"])
+    return index
+
+def planned_operations(index, current, current_revision):
+    """A durable state is (numeric version, revision). A numeric delta
+    starts at r0; a reverse revision changes the saved marker only after
+    that reverse revision's files have verified successfully."""
     rows = list(plan(index, current))
-    current_revision = installed_revision(root, current)
     current_steps = revision_rows(index, current)
-    latest_steps = revision_rows(index, latest) if current != latest else current_steps
     if len(current_steps) < current_revision:
         raise ValueError("Channel is missing this installed revision; no files changed")
-    if not rows and len(latest_steps) == current_revision:
-        return current, 0
+    out = []
+    if rows:
+        for r in reversed(current_steps[:current_revision]):
+            out.append(("reverse", current, r["from"], r))
+        for r in rows:
+            out.append(("numeric", r["to"], 0, r))
+        start_rev = 0
+    else:
+        start_rev = current_revision
+    latest = index["latest"]
+    for r in revision_rows(index, latest)[start_rev:]:
+        out.append(("forward", latest, r["to"], r))
+    # Verify the ENTIRE route before changing the disk. A single oversize
+    # package cannot be solved by grouping; reject with an actionable name.
+    for _, _, _, row in out:
+        size = row.get("bytes")
+        if type(size) is not int or not 0 < size <= MAX_BYTES:
+            raise ValueError("Single patch exceeds 50 MiB limit or invalid size: " + row["file"])
+        if not isinstance(row.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", row["sha256"]):
+            raise ValueError("Invalid patch SHA-256: " + row["file"])
+    return out
 
-    original = {}
-    staged = {}
+def take_batch(ops):
+    """Greedy longest prefix; 50 MiB exactly is permitted."""
+    count = total = 0
+    for _, _, _, row in ops:
+        if total + row["bytes"] > MAX_BYTES:
+            break
+        total += row["bytes"]
+        count += 1
+    if not count and ops:
+        raise ValueError("Single patch exceeds size limit")
+    return ops[:count], total
+
+def expand_staged_transport(load_local, staged):
+    """In-transaction expansion of the one historical verified asset pack."""
+    pack = load_local(ASSET_TRANSPORT)
+    if pack is None:
+        return 0
+    if len(pack) > ASSET_MAX_PACK or sha(pack) != ASSET_TRANSPORT_SHA:
+        raise ValueError("Historical asset transport hash/size mismatch")
+    with ZipFile(io.BytesIO(pack)) as z:
+        entries = z.infolist()
+        names = [e.filename for e in entries]
+        if (len(entries) > ASSET_MAX_FILES + 1
+                or sum(e.file_size for e in entries) > ASSET_MAX_OUTPUT
+                or any(e.file_size > ASSET_MAX_FILE for e in entries)
+                or len(names) != len({n.casefold() for n in names})):
+            raise ValueError("Historical asset transport limits exceeded")
+        manifest = json.loads(z.read("manifest.json"))
+        if (manifest.get("format"), manifest.get("edition"), manifest.get("version")) != (1, "classic", "3.7.6"):
+            raise ValueError("Historical asset transport version mismatch")
+        files = manifest["files"]
+        if (not 0 < len(files) <= ASSET_MAX_FILES
+                or len(files) != len({n.casefold() for n in files})
+                or sum(v["bytes"] for v in files.values()) > ASSET_MAX_OUTPUT):
+            raise ValueError("Historical asset manifest exceeds limits")
+        expected = {"manifest.json"}
+        for name, row in files.items():
+            safe(name)
+            if (not name.startswith("cache/assets/")
+                    or not re.fullmatch(r"[a-f0-9]{64}", row["sha256"])
+                    or type(row["bytes"]) is not int
+                    or not 0 <= row["bytes"] <= ASSET_MAX_FILE):
+                raise ValueError("Invalid historical asset path/size")
+            key = "payload/" + row["sha256"]
+            expected.add(key)
+            if z.getinfo(key).file_size != row["bytes"]:
+                raise ValueError("Historical asset size mismatch: " + name)
+            present = load_local(name)
+            if present is not None:
+                if sha(present) != row["sha256"]:
+                    raise ValueError("Local asset differs; no files updated: " + name)
+            else:
+                data = z.read(key)
+                if sha(data) != row["sha256"]:
+                    raise ValueError("Historical asset hash mismatch: " + name)
+                staged[name] = data
+        if set(names) != expected:
+            raise ValueError("Unexpected historical asset entries")
+    staged[ASSET_TRANSPORT] = None
+    return len(files)
+
+def apply_batch(root, read, initial, batch, expected_size):
+    current, revision = initial
+    original, staged = {}, {}
     size = 0
-    def download(row):
-        nonlocal size
-        if type(row["bytes"]) is not int or not 0 < row["bytes"] <= MAX_BYTES or size + row["bytes"] > MAX_BYTES:
-            raise ValueError("Update chain exceeds size limit")
-        print(f"正在驗證 {row['file']}…", flush=True)
-        blob = read("patches/" + row["file"], row["bytes"])
-        if len(blob) != row["bytes"] or sha(blob) != row["sha256"]:
-            raise ValueError("Download hash/size mismatch")
-        size += len(blob)
-        return blob
     def load_local(name):
         if name not in staged:
             path = target(root, name)
@@ -450,22 +553,30 @@ def update(root, read):
                 present = verified_text_baseline(name, present, old)
             if (None if present is None else sha(present)) != old:
                 actual = "missing" if present is None else sha(present)
-                raise ValueError(f"Local file differs; no files updated: {name} | expected SHA256={old}, actual={actual}")
+                raise ValueError(f"Local file differs; no files updated in this batch: {name} | expected SHA256={old}, actual={actual}")
             data = patched(present, payload)
             if (None if data is None else sha(data)) != new:
                 raise ValueError(f"Output hash mismatch: {name}")
             staged[name] = data
-    if rows:
-        # Return to the canonical base entirely in memory; a version delta can
-        # therefore serve everyone, no matter which revision they last installed.
-        for row in reversed(current_steps[:current_revision]):
-            stage(load_revision(download(row), current, row, reverse=True))
-        for row in rows:
-            changes = load_patch(download(row), row["from"], row["to"])
+    # A prior old client could leave a verified unexpanded pack; safely
+    # materialize it in this transaction before applying later deltas.
+    expanded = expand_staged_transport(load_local, staged)
+    for kind, dest, dest_rev, row in batch:
+        count = row["bytes"]
+        if size + count > MAX_BYTES:
+            raise ValueError("Batch exceeds 50 MiB limit")
+        print(f"正在驗證 {row['file']}…", flush=True)
+        blob = read("patches/" + row["file"], count)
+        if len(blob) != count or sha(blob) != row["sha256"]:
+            raise ValueError("Download hash/size mismatch")
+        size += len(blob)
+        if kind == "numeric":
+            if revision != 0 or row["from"] != current:
+                raise ValueError("Invalid numeric checkpoint")
+            changes = load_patch(blob, current, dest)
             if REVISION_STATE.casefold() in {n.casefold() for n in changes}:
                 raise ValueError("Numeric release cannot ship a local revision marker")
             if "原有測試模式.bat" in changes:
-                # Original published historical compatibility exception only.
                 if (row["from"], row["to"], row["sha256"]) != (
                     "2.9.0", "2.9.1", "f8ca915e598a1e00e9f32f86900f8cac016440d95fe4849311a4e2085ded522d"
                 ):
@@ -473,24 +584,68 @@ def update(root, read):
                 changes.pop("原有測試模式.bat")
             stage(changes)
             meta = json.loads(staged[VERSION].decode("utf-8-sig"))
-            if meta["offlineVersion"] != row["to"] or meta["name"] != "經典版 v" + row["to"]:
+            if meta["offlineVersion"] != dest or meta["name"] != "經典版 v" + dest:
                 raise ValueError("Wrong destination version/edition")
-    for row in latest_steps[(0 if rows else current_revision):]:
-        stage(load_revision(download(row), latest, row))
+            # Expand any historical transport before the next patch in this
+            # same batch, so later updates see the canonical installed tree.
+            if ASSET_TRANSPORT in changes:
+                expanded += expand_staged_transport(load_local, staged)
+        else:
+            if dest != current or revision != row["to" if kind == "reverse" else "from"]:
+                raise ValueError("Invalid revision checkpoint")
+            stage(load_revision(blob, current, row, reverse=kind == "reverse"))
+        current, revision = dest, dest_rev
+    if size != expected_size:
+        raise ValueError("Batch size mismatch")
+    if not batch and not expanded:
+        return initial, 0
     load_local(REVISION_STATE)
-    staged[REVISION_STATE] = (
-        json.dumps({"version": latest, "revision": len(latest_steps)}, separators=(",", ":")).encode()
-        if latest_steps else None
-    )
+    staged[REVISION_STATE] = (json.dumps({"version": current, "revision": revision}, separators=(",", ":")).encode() if revision else None)
     load_local(VERSION)
-    changes = {
-        n: (None if original[n] is None else sha(original[n]), None if data is None else sha(data), data)
-        for n, data in staged.items() if original[n] != data or n == VERSION
-    }
+    changes = {n: (None if original[n] is None else sha(original[n]),
+                   None if data is None else sha(data), data)
+               for n, data in staged.items() if original[n] != data or n == VERSION}
     if len(changes) != len({n.casefold() for n in changes}):
         raise ValueError("Case-colliding update chain")
-    apply(root, changes, latest)
-    return latest, size
+    # The original transaction and write-ahead recovery remain authoritative.
+    apply(root, changes, current)
+    if read_version(root) != current or installed_revision(root, current) != revision:
+        raise ValueError("Committed checkpoint mismatch")
+    if expanded:
+        print(f"第二章新增素材：{expanded} 檔已校驗並隨批次安裝。", flush=True)
+    return (current, revision), size
+
+def update(root, read):
+    root = Path(root)
+    current = read_version(root)
+    index = read_index(read)
+    latest = index["latest"]
+    if version(current) > version(latest):
+        return current, 0
+    total = batches = 0
+    while True:
+        current = read_version(root)
+        revision = installed_revision(root, current)
+        ops = planned_operations(index, current, revision)
+        if not ops:
+            # Handle a stranded historical transport even if already latest.
+            if target(root, ASSET_TRANSPORT).exists():
+                apply_batch(root, read, (current, revision), [], 0)
+            return current, total
+        batch, expected = take_batch(ops)
+        batches += 1
+        reset = getattr(read, "begin_batch", None)
+        if callable(reset):
+            reset()
+        dest, rev = batch[-1][1:3]
+        print(f"第 {batches} 批：v{current} r{revision} → v{dest} r{rev}，下載 {expected:,} bytes。", flush=True)
+        reached, used = apply_batch(root, read, (current, revision), batch, expected)
+        if reached != (dest, rev) or reached == (current, revision):
+            raise ValueError("Batch did not advance the update checkpoint")
+        total += used
+        print(f"第 {batches} 批驗證完成：v{dest} r{rev}，後續自動繼續。", flush=True)
+        # Re-read durable version/revision and replan; the next batch has
+        # a fresh download budget, staging area and recovery journal.
 
 def clean_legacy(root):
     for name, expected in LEGACY_FILES.items():
